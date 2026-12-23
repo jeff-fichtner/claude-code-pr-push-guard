@@ -260,7 +260,7 @@ This detection recognises Copilot review requests. For other bots, record `yes` 
 Requirements: `bash`, `git` 2.31 or later, and `perl` 5.14 or later (it ships with macOS, with
 most Linux systems and with Git for Windows). With an older git the hook cannot find a
 repository's main checkout, and asks about every push. Post mode also needs the GitHub CLI
-`gh`, signed in. Tested on macOS; not yet run on Linux.
+`gh`, signed in. Tested on macOS and on Windows with Git for Windows; not yet run on Linux.
 
 1. Put `pr-push-guard.sh` and `pr-push-guard.pl` side by side somewhere stable (the first
    starts the second), and make the first executable:
@@ -306,7 +306,8 @@ PowerShell's, so the way to keep every push in front of it is to turn the PowerS
 off: Claude Code's documentation gives the variable `CLAUDE_CODE_USE_POWERSHELL_TOOL`, set
 to `0` in the environment or in `settings.json`. Claude then runs everything through Git
 Bash, PowerShell commands included (`powershell -Command`), and a push inside one of those
-is asked about. This has not been run on Windows yet.
+is asked about. A folder may be named the Windows way (`C:/x`, or `C:\x` in quotes) as well as
+Git Bash's (`/c/x`).
 
 The PreToolUse hook answers `ask` or stays silent, so you keep the final say on every push.
 The exceptions are the cases where it cannot do its work at all: `perl` or `pr-push-guard.pl`

@@ -11,6 +11,8 @@ hook="$(cd "$(dirname "$0")" && pwd)/pr-push-guard.sh"
 export PR_PUSH_GUARD_NO_AUTOREVIEW_OWNERS='Example-Owner another-owner'
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+# On Windows, `ln -s` makes a copy unless it is told to make a link.
+case $OSTYPE in msys* | cygwin*) export MSYS=winsymlinks:nativestrict ;; esac
 export HOME="$tmp/home"; mkdir -p "$HOME"
 pass=0; fail=0
 
@@ -1221,6 +1223,51 @@ says 'settings of own that decide where a push goes' "$own" 'git config -f .git/
 # A remote that pushes to another address than it fetches from is judged by where it pushes.
 pushes_away=$(mk pushes_away 'https://github.com/example-owner/a.git'); git -C "$pushes_away" config remote.origin.pushurl https://github.com/someone-else/p.git
 check ask "$pushes_away" 'git push'
+
+# On Windows a folder is also named C:/x or C:\x, for what the shell calls /c/x: in the
+# session's folder, in what a command names, and in what git answers. All name one folder.
+case $OSTYPE in msys* | cygwin*)
+  w_own=$(cygpath -m "$own") w_yes=$(cygpath -m "$own_yes") w_other=$(cygpath -m "$other")
+  b_own=$(cygpath -w "$own") b_yes=$(cygpath -w "$own_yes") b_other=$(cygpath -w "$other")
+  for d in "$w_own" "$b_own"; do
+    check allow "$d" 'git push -u origin feature'
+    check allow "$other" "git -C '$d' push"
+    check allow "$other" "cd '$d' && git push"
+    check allow "$other" "(cd '$d/pkg' && git push)"
+    check allow "$other" "git -C '$d/../own' push"
+    check allow "$other" "d='$d'; git -C \"\$d\" push"
+  done
+  check allow "$other" "git -C $w_own push"
+  check allow "$other" "git -C ${w_own,} push"
+  for d in "$w_yes" "$b_yes"; do
+    says 'own_yes auto-reviews' "$d" 'git push'
+    says 'own_yes auto-reviews' "$own" "git -C '$d' push"
+    says 'own_yes auto-reviews' "$w_own" "cd '$d' && git push"
+    says 'own_yes auto-reviews' "$own" "git -C '$d/../own_yes' push"
+    says 'own_yes auto-reviews' "$b_own" 'cd ..\\own_yes && git push'
+    says 'own_yes auto-reviews' "$b_own" "cd '..\\own_yes\\sub' && cd .. && git push"
+  done
+  for d in "$w_other" "$b_other"; do
+    says 'not recorded for other' "$d" 'git push'
+    says 'not recorded for other' "$own" "git -C '$d' push"
+  done
+  says 'is not there' "$own" "git -C '$w_own-nosuch' push"
+  # From a worktree, the record of the main checkout answers.
+  git -C "$own_yes" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m seed
+  git -C "$own_yes" worktree add -q "$tmp/w tree" -b w-side
+  says 'own_yes auto-reviews' "$(cygpath -w "$tmp/w tree")" 'git push -u origin w-side'
+  # The command makes the folder under one spelling and enters it under another.
+  check allow "$other" "git -C '$w_own' worktree add '$(cygpath -m "$tmp")/w-new' -b n && cd '$tmp/w-new' && git push -u origin n"
+  check ask "$own" "git clone -q https://github.com/someone-else/x.git '$(cygpath -w "$tmp")\\w-cl' && cd $tmp/w-cl && git push -u origin f"
+  # A script written under one spelling and run under another is still read.
+  check ask "$own_yes" "echo 'git push' > '$w_yes/w.sh'; sh $own_yes/w.sh"
+  # A remote on a drive is a folder on this machine; one letter and a name is not a drive.
+  check allow "$own" "git push '$w_other' main"
+  check allow "$own" "git push '$b_other' main"
+  check ask "$own" 'git push cc:/someone-else/a.git main'
+  ondrive=$(mk ondrive "$w_other")
+  check allow "$ondrive" 'git push'
+esac
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

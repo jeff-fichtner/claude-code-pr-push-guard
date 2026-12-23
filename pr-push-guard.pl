@@ -916,6 +916,21 @@ sub dirs_copy { return { alts => [map { alt_copy($_) } @{$_[0]{alts}}] } }
 # The folders alone, without what pushd left behind: all that a kept folder is asked for.
 sub dirs_light { return { alts => [map { { at => $_->{at}, why => $_->{why}, shown => $_->{shown}, prev => $_->{prev} } } @{$_[0]{alts}}] } }
 
+# A folder's name as the shell writes it. Windows also writes C:\x or C:/x for what the shell
+# there calls /c/x: that is how Claude Code names a session's folder, and how git answers. Where
+# the name goes up with `..`, only its drive is put another way, so that the step up is still
+# followed from the folder it leaves. Anywhere but Windows, a name is left as it is.
+my $WINDOWS = $^O =~ /^(?:msys|cygwin)$/;
+sub shell_path {
+  my ($p) = @_;
+  return $p unless $WINDOWS && defined $p;
+  $p =~ tr{\\}{/};
+  return $p unless $p =~ m{^([A-Za-z]:/)(.*)\z}s;
+  my ($drive, $rest) = ($1, $2);
+  return Cygwin::win_to_posix_path($p) unless "/$rest/" =~ m{/\.\./};
+  return Cygwin::win_to_posix_path($drive) . $rest;
+}
+
 # The full name of a folder written relative to an alternative.
 sub path_from {
   my ($f, $rel) = @_;
@@ -940,6 +955,7 @@ sub dirs_add {
 
 sub enter {
   my ($f, $to, $shown) = @_;
+  $to = shell_path($to);
   if ($to =~ m{^/}) { $f->{at} = '/'; $f->{why} = undef }
   return if defined $f->{why};
   for my $part (split m{/+}, $to) {
@@ -957,7 +973,7 @@ sub enter {
 # The top folder of the repo a folder is in, asked of git once for each folder.
 sub top_of {
   my ($here) = @_;
-  $TOP{$here} = git_out('-C', $here, 'rev-parse', '--show-toplevel') unless exists $TOP{$here};
+  $TOP{$here} = shell_path(git_out('-C', $here, 'rev-parse', '--show-toplevel')) unless exists $TOP{$here};
   return $TOP{$here};
 }
 
@@ -1021,7 +1037,7 @@ sub go1 {
   my ($f, $what, $w, $real) = @_;
   my $shown = "$what " . brief(raw($w));
   if ($w->{dyn} ne '') { $f->{why} = "it names the folder through a shell variable ($shown)"; return }
-  my $to = $w->{text};
+  my $to = shell_path($w->{text});
   if ($to =~ /\{\}/) { $f->{why} = "it names the folder by a placeholder that find or xargs fills in ($shown)"; return }
   if (!$real && $to =~ m{(?:^|/)\.\.(?:/|\z)} && !defined $f->{why}) {
     # `cd` looks at the folder each `..` leaves: where that one is not there, and the command
@@ -1143,11 +1159,12 @@ sub resolve {
 # named by the first eight characters of the session's id, when it is there.
 sub job_dir {
   my ($in) = @_;
-  return $ENV{CLAUDE_JOB_DIR} if defined $ENV{CLAUDE_JOB_DIR} && $ENV{CLAUDE_JOB_DIR} =~ m{^/};
+  my ($job, $config) = map { shell_path($ENV{$_}) } qw(CLAUDE_JOB_DIR CLAUDE_CONFIG_DIR);
+  return $job if defined $job && $job =~ m{^/};
   my $id = ref $in eq 'HASH' ? $in->{session_id} : undef;
   return unless defined $id && !ref $id && $id =~ /^([0-9a-f]{8})-/;
   my $short = $1;
-  my $root = defined $ENV{CLAUDE_CONFIG_DIR} && $ENV{CLAUDE_CONFIG_DIR} =~ m{^/} ? $ENV{CLAUDE_CONFIG_DIR}
+  my $root = defined $config && $config =~ m{^/} ? $config
     : defined $ENV{HOME} ? "$ENV{HOME}/.claude" : '';
   return $root ne '' && -d "$root/jobs/$short" ? "$root/jobs/$short" : undef;
 }
@@ -1155,6 +1172,7 @@ sub job_dir {
 # The folder a session stands in, as the place every command starts from.
 sub session_folder {
   my ($dir) = @_;
+  $dir = shell_path($dir) unless ref $dir;
   if (!defined $dir || ref $dir || $dir !~ m{^/}) { require Cwd; $dir = Cwd::getcwd() }
   my $f = { at => '/', why => undef, shown => '' };
   enter($f, $dir, '');
@@ -1183,7 +1201,7 @@ sub state_copy {
 
 # A file's name as a key: however its path is spelled, `./`, `//` and `name/..` left out.
 sub key {
-  my ($t) = @_;
+  my $t = shell_path($_[0]);
   my @out;
   for my $part (split m{/+}, $t) {
     next if $part eq '' || $part eq '.';
@@ -1243,7 +1261,7 @@ sub fkeys {
     my @at = base_of($w, 0) ? grep { defined } map { spot($_, $w) } grep { !defined $_->{why} } @{$st->{dir}{alts}} : ();
     return ((map { key($_) } @at), '?' . (code_of($w))[0]);
   }
-  my $t = $w->{text};
+  my $t = shell_path($w->{text});
   return (key($t)) if $t =~ m{^/};
   return ((map { key(path_from($_, $t)) } grep { !defined $_->{why} } @{$st->{dir}{alts}}), key($t));
 }
@@ -2402,12 +2420,12 @@ my %record;
 sub record_of {
   my ($dir) = @_;
   return $record{$dir} if exists $record{$dir};
-  my $common = git_out('-C', $dir, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  my $common = shell_path(git_out('-C', $dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
   return $record{$dir} = undef unless defined $common && $common =~ m{^/};
   my $main;
   if ($common =~ m{^(.*)/\.git/*\z}s) { $main = $1 eq '' ? '/' : $1 }
   else {
-    $main = git_out('-C', $dir, 'rev-parse', '--show-toplevel');
+    $main = shell_path(git_out('-C', $dir, 'rev-parse', '--show-toplevel'));
     $main = $common unless defined $main && $main =~ m{^/};
   }
   (my $repo = $main) =~ s{.*/}{}s;
@@ -2454,6 +2472,10 @@ sub given {
   return;
 }
 
+# Whether an address starts with a Windows drive: a folder on this machine, although it holds
+# a colon as an address elsewhere does.
+sub on_drive { return $WINDOWS && defined $_[0] && $_[0] =~ m{^[A-Za-z]:[/\\]} ? 1 : 0 }
+
 # The address of a remote: what the command itself gave it, else what git says.
 sub remote_url {
   my ($r, $name, $at) = @_;
@@ -2489,12 +2511,12 @@ sub stays_here {
   my $name = defined $rm ? $rm->{text} : 'origin';
   my $addr = remote_url($r, $name, $at);
   $addr = $name if !defined $addr && defined $rm && ($name =~ m{[:/]} || $name =~ /^[.~]/ || (defined $here && $name !~ /^-/ && -d "$here/$name"));
-  if (!defined $rm && (!defined $addr || ($addr ne '' && $addr !~ /:/) || $addr =~ /^file:/)) {
+  if (!defined $rm && (!defined $addr || ($addr ne '' && $addr !~ /:/) || $addr =~ /^file:/ || on_drive($addr))) {
     return 0 if $s->{switched};
     my $to = default_remote($r, $here);
     $addr = remote_url($r, $to, $at) if $to ne 'origin';
   }
-  return defined $addr && $addr ne '' && ($addr !~ /:/ || $addr =~ /^file:/) ? 1 : 0;
+  return defined $addr && $addr ne '' && ($addr !~ /:/ || $addr =~ /^file:/ || on_drive($addr)) ? 1 : 0;
 }
 
 # --- the timeline filter of post mode --------------------------------------------------------
@@ -2649,7 +2671,7 @@ sub hook {
       if ($s->{kind} eq 'push' && ($r->{presumed} || $s->{subtree}) && defined $rm) {
         if ($rm->{dyn} ne '') { $unknown = 'it names the remote through a shell variable (' . brief(raw($rm)) . ')' unless defined $unknown; next }
         my $t = $rm->{text};
-        my $local = $t =~ m{^(?:/|\.\.?/|~|file:)};
+        my $local = $t =~ m{^(?:/|\.\.?/|~|file:)} || on_drive($t);
         next if $s->{subtree} && $local;
         if (($t ne 'origin' || defined given($r, 'origin', $f->{at})) && !$local) {
           my $addr = $t =~ m{[:/]} ? $t : remote_url($r, $t, $f->{at});
